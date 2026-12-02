@@ -21,6 +21,9 @@ mod toolbar_docking_tests;
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
+#[path = "toolbar_rotate_view_reset_tests.rs"]
+mod toolbar_rotate_view_reset_tests;
+#[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
 
@@ -318,7 +321,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
     }
-    // A double click on Hand fits the image on screen, on Zoom shows it at 100% (Photoshop); with no document open there
+    // A double click on Hand fits the image on screen, Rotate View resets its angle, and Zoom shows it at 100%; with no document open there
     // is nothing to do. The framework reports no double click after a modified click.
     match out.double_clicked {
         Some(Tool::Hand) => {
@@ -326,6 +329,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         Some(Tool::Zoom) => {
             let _ = crate::menus::invoke(app, &ctx, "view.actualPixels", json!({}));
+        }
+        Some(Tool::RotateView) => {
+            let _ = crate::menus::invoke(app, &ctx, "view.resetView", json!({}));
         }
         _ => {}
     }
@@ -394,9 +400,17 @@ fn show_drawer(
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let tools = &app.session.tools;
+    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
+    let shown = |c: [f32; 4]| {
+        if !tools.quick_mask_on {
+            return c;
+        }
+        let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+        [g, g, g, c[3]]
+    };
     let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(tools.foreground)),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(tools.background)),
+        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(shown(tools.foreground))),
+        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(shown(tools.background))),
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
