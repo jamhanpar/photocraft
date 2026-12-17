@@ -769,6 +769,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
         stops: stops.clone(),
         angle: 0.0,
         scale: 1.0,
+        aspect_ratio: 1.0,
         style: GradientStyle::Linear,
         reverse: false,
         opacity_stops: Vec::new(),
@@ -1342,6 +1343,7 @@ fn fills_and_dissolve() {
         let mut d = base_doc(64, 48);
         let stops = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.6, Color::rgb(0.0, 1.0, 0.2)), (1.0, Color::rgb(0.1, 0.1, 0.9))];
         let fill = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops,
             angle: -20.0,
             scale: 0.6,
@@ -1405,6 +1407,24 @@ fn fills_and_dissolve() {
     l.opacity = 0.6;
     d.layers.push(l);
     check(&mut g, &d, "dissolve");
+}
+
+#[test]
+fn elliptical_gradient_fills_match_cpu_at_rotated_axes() {
+    let Some(mut g) = gpu() else { return };
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        for angle in [0.0, 37.0] {
+            for ratio in [2.0, 20.0] {
+                let mut d = base_doc(64, 48);
+                let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle, 0.8, style, false);
+                if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                    *aspect_ratio = ratio;
+                }
+                d.layers.push(Layer::new("Elliptical gradient", LayerContent::Fill(fill)));
+                check(&mut g, &d, &format!("elliptical {style:?} {angle} {ratio}"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1673,6 +1693,42 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
                 diff_rect(&mut g, &doc, doc.bounds(), &format!("{style:?} scale {scale} offset {offset:?} {shape:?}")).unwrap();
             }
         }
+    }
+}
+
+/// #14961: an unlinked, unrotated Pattern Overlay reads a magnified tile at pixel indices and
+/// rounds a half-pixel phase on the GPU as on the CPU; linked, rotated and minified overlays keep
+/// today's sampling on both.
+#[test]
+fn pattern_overlay_resampling_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pat = checker_pattern();
+    let cases: [(f32, f32, bool, (f32, f32)); 8] = [
+        (2.0, 0.0, false, (0.0, 0.0)),
+        (1.5, 0.0, false, (0.0, 0.0)),
+        (2.0, 0.0, false, (10.0, 0.0)),
+        (1.0, 0.0, false, (25.5, -3.5)),
+        (3.25, 0.0, false, (2.5, 1.0)),
+        (0.5, 0.0, false, (0.5, 0.0)),
+        (2.0, 45.0, false, (0.0, 0.0)),
+        (2.0, 0.0, true, (0.5, 0.0)),
+    ];
+    for (scale, angle, link, phase) in cases {
+        let mut doc = Document::with_background("Pattern overlay resampling", Size::new(160, 120), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.patterns.push(pat.clone());
+        let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(Rect::new(20, 15, 140, 105), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        layer.effects.items.push(Effect::PatternOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            name: pat.name.clone(),
+            id: pat.id.clone(),
+            scale,
+            angle,
+            link,
+            phase,
+        });
+        doc.layers.push(layer);
+        diff_rect(&mut g, &doc, doc.bounds(), &format!("pattern overlay scale {scale} angle {angle} link {link} phase {phase:?}")).unwrap();
     }
 }
 
@@ -2129,6 +2185,16 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
             })],
         ),
         ("inner glow softer gradient", vec![Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge))]),
+        // #14925: Inner Glow's Jitter moves the gradient position inside the glow's reach by the
+        // same hash on both sides; the interior keeps the right stop.
+        (
+            "inner glow softer gradient jitter",
+            vec![Effect::InnerGlow(Glow {
+                common: FxCommon::new(BlendMode::Normal, 0.8),
+                jitter: 0.6,
+                ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.0, GlowSource::Edge)
+            })],
+        ),
         ("inner glow softer edge", vec![Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(0.9, 1.0, 0.8)), GlowTechnique::Softer, 7.0, 0.2, GlowSource::Edge))]),
         (
             "inner glow softer center",
@@ -4469,7 +4535,7 @@ fn ring_contour() -> Contour {
         (0.836, 0.234),
         (0.859, 0.344),
         (0.891, 0.445),
-        (0.914, 0.547),
+        (0.914, 0.5625),
         (0.945, 0.734),
         (0.977, 0.875),
         (1.0, 1.0),
